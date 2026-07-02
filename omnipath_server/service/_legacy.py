@@ -440,6 +440,7 @@ class LegacyService:
         'tfregulons': 'transcriptional',
         'dorothea': 'transcriptional',
         'collectri': 'transcriptional',
+        'collectri2': 'transcriptional',
         'tf_target': 'transcriptional',
         'kinaseextra': 'post_translational',
         'ligrecextra': 'post_translational',
