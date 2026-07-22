@@ -1537,8 +1537,29 @@ class LegacyService:
 
         if len(query) < 1:
 
-            # TODO: Returns 500 instead of actual message
-            raise ValueError('Query type not specified.')
+            # No query type given: return a helpful listing of the available
+            # query types instead of raising, which surfaced as HTTP 500.
+            result = self._dict_set_to_list({
+                'query_type': set(self.data_query_types),
+            })
+
+            fmt_value = lambda v: (
+                ';'.join(str(x) for x in v)
+                    if isinstance(v, (list, set, tuple)) else
+                str(v)
+            )
+
+            yield from self._output(
+                (
+                    (k, fmt_value(v))
+                    for k, v in result.items()
+                ),
+                names = ['dataset', 'resources'],
+                format = format,
+                **kwargs,
+            )
+
+            return
 
         query_type = self._query_type(query[0])
         query_dsets = query[1] if len(query) > 1 else None
@@ -1622,8 +1643,35 @@ class LegacyService:
 
         if len(query) < 1:
 
-            # TODO: Returns 500 instead of actual message
-            raise ValueError('Query type not specified.')
+            # No query type given: return the available query types instead of
+            # raising, which surfaced as HTTP 500.
+            result = self._dict_set_to_list({
+                'query_type': set(self.data_query_types),
+            })
+
+            if format == 'json':
+
+                yield json.dumps(result)
+
+            else:
+
+                fmt_value = lambda v: (
+                    ';'.join(str(x) for x in v)
+                        if isinstance(v, (list, set, tuple)) else
+                    str(v)
+                )
+
+                yield from self._output(
+                    (
+                        (k, fmt_value(v))
+                        for k, v in result.items()
+                    ),
+                    names = ['argument', 'values'],
+                    format = format,
+                    **kwargs,
+                )
+
+            return
 
         query_type = self._query_type(query[0])
         query_param = query[1] if len(query) > 1 else None
