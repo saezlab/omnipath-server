@@ -1,20 +1,23 @@
 #!/usr/bin/env python
 
 import os
+import sys
 import signal
 import argparse
 
 import psutil
 
+from omnipath_server.loader._legacy import Loader
 from omnipath_server.server import _legacy as _server
 
 __all__ = [
+    'LICENSE_PW_PATH',
     'PORT',
     'POSTGRES_ADDRESS',
     'PW_PATH',
     'SERVER_PARAM',
     'kill_old',
-    'load_db',
+    'parse_args',
 ]
 
 #  All settings default to the omnipathdb.org production values but can be
@@ -32,6 +35,16 @@ if _psql_port := os.environ.get('OMNIPATH_PSQL_PORT'):
     POSTGRES_ADDRESS['port'] = int(_psql_port)
 
 PW_PATH = os.path.expanduser('~/OMNIPATH_PSQL_PASSWD')
+
+#  Password for the `license=ignore` option. Without this, the option has no
+#  effect.
+LICENSE_PW_PATH = os.path.expanduser('~/OMNIPATH_LICENSE_PASSWD')
+
+if os.path.exists(LICENSE_PW_PATH):
+
+    with open(LICENSE_PW_PATH) as fp:
+
+        os.environ.setdefault('OMNIPATH_LICENSE_PASSWORD', fp.read().strip())
 
 PORT = int(os.environ.get('OMNIPATH_SERVER_PORT', 44444))
 
@@ -82,7 +95,7 @@ def kill_old(port: int) -> bool:
     return True
 
 
-def load_db() -> bool:
+def parse_args() -> argparse.Namespace:
 
     parser = argparse.ArgumentParser(
         description = 'Run the OmniPath server in production mode.',
@@ -94,10 +107,18 @@ def load_db() -> bool:
         default = False,
         help = 'Populate the database (default: False)',
     )
+    parser.add_argument(
+        '--update-licenses',
+        action = 'store_true',
+        default = False,
+        help = (
+            'Only reload `licenses.tsv`, rebuild the license filtered tables '
+            'and exit. A running server is not interrupted; restart it '
+            'afterwards.'
+        ),
+    )
 
-    args = parser.parse_args()
-
-    return args.load_db
+    return parser.parse_args()
 
 
 if POSTGRES_ADDRESS['password'] is None:
@@ -113,17 +134,24 @@ if POSTGRES_ADDRESS['password'] is None:
 
         POSTGRES_ADDRESS['password'] = fp.read().strip()
 
+args = parse_args()
 loader_args = False
+build_dir = os.environ.get('OMNIPATH_BUILD_DIR', os.path.expanduser('~'))
 
-if load_db():
+if args.update_licenses:
 
-    loader_args = {
-        'path': os.environ.get(
-            'OMNIPATH_BUILD_DIR',
-            os.path.expanduser('~'),
-        ),
-        'wipe': True,
-    }
+    Loader(
+        path = build_dir,
+        con = POSTGRES_ADDRESS,
+        exclude = [t for t in Loader._all_tables if t != 'licenses'],
+        wipe = True,
+    ).load()
+
+    sys.exit(0)
+
+if args.load_db:
+
+    loader_args = {'path': build_dir, 'wipe': True}
 
 app = _server.create_server(con = POSTGRES_ADDRESS, load_db = loader_args)
 app.config.WORKER_START_TIMEOUT = 300

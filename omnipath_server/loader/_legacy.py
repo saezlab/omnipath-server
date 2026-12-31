@@ -44,6 +44,7 @@ while True:
 
         _csv_field_limit //= 10
 
+from . import _license
 from .. import _log, _connection
 from ..schema import _legacy as _schema
 
@@ -173,6 +174,8 @@ class Loader:
 
             if db_cols != schema_cols:
 
+                #  the license filtered views depend on the tables
+                _license.drop(self.con)
                 _log(
                     f'Table `{table.name}` differs from the schema '
                     f'(missing: {schema_cols - db_cols or "-"}, '
@@ -184,14 +187,23 @@ class Loader:
 
     def load(self):
         """
-        Populates all tables from TSV files into the SQL database.
+        Populates all tables from TSV files into the SQL database, and builds
+        their license filtered versions.
         """
 
         _log('Populating legacy database...')
 
+        if self.wipe and self.tables - {'licenses'}:
+
+            #  the license filtered views depend on the tables
+            _license.drop(self.con)
+
         for tbl in self.tables:
 
             self._load_table(tbl)
+
+        _schema.Base.metadata.create_all(self.con.engine)
+        _license.build(self.con)
 
         _log('Finished populating legacy database.')
 

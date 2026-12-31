@@ -17,6 +17,7 @@ from typing import Any, Literal
 from collections.abc import Callable, Iterable, Generator, Collection
 import os
 import re
+import hmac
 import json
 import functools
 import importlib as imp
@@ -36,6 +37,7 @@ from sqlalchemy.dialects.postgresql import array
 from omnipath_server import session
 from .. import _log, _connection
 from .._misc import SetEncoder
+from ..loader import _license
 from ..schema import _legacy as _schema
 from .._query_context import set_query_id
 
@@ -54,7 +56,7 @@ __all__ = [
     'LICENSE_IGNORE',
     'LICENSE_INVALID',
     'LICENSE_LEVELS',
-    'LICENSE_RANKS',
+    'LICENSE_LEVEL_SYNONYMS',
     'LegacyService',
     'NO_LICENSE',
     'ORGANISMS',
@@ -65,7 +67,7 @@ __all__ = [
 
 LICENSE_IGNORE = 'ignore'
 LICENSE_INVALID = {'composite', 'ignore'}
-DEFAULT_LICENSE = 'academic'
+DEFAULT_LICENSE = _license.DEFAULT_LEVEL
 NO_LICENSE = {
     'name': 'No license',
     'full_name': 'No license',
@@ -150,15 +152,14 @@ LICENSE_LEVELS = Literal[
     'forprofit',
     'commercial',
 ]
-LICENSE_RANKS = {
-    'ignore': 30,
-    'composite': 30,
-    'academic': 20,
-    'non_profit': 20,
-    'nonprofit': 20,
-    'for_profit': 10,
-    'forprofit': 10,
-    'commercial': 10,
+#  The license levels are synonyms of the levels available in the database
+LICENSE_LEVEL_SYNONYMS = {
+    'academic': 'academic',
+    'non_profit': 'academic',
+    'nonprofit': 'academic',
+    'for_profit': 'commercial',
+    'forprofit': 'commercial',
+    'commercial': 'commercial',
 }
 GEN_OF_TUPLES = Generator[tuple, None, None]
 GEN_OF_STR = Generator[str, None, None]
@@ -746,6 +747,7 @@ class LegacyService:
                 'forprofit',
                 'commercial',
             },
+            'password': None,
             'format': {
                 'json',
             },
@@ -880,6 +882,7 @@ class LegacyService:
         _log('Creating LegacyService.')
 
         self._connect(con)
+        self._check_license_tables()
 
         self._cached_data = {}
 
@@ -931,6 +934,22 @@ class LegacyService:
             }
 
         self.con = _connection.ensure_con(con)
+
+
+    def _check_license_tables(self):
+        """
+        Make sure the license filtered tables are available.
+
+        Without them we would serve data without respecting the licenses.
+        """
+
+        if missing := _license.missing(self.con):
+
+            raise RuntimeError(
+                'License filtered tables are missing from the database: '
+                f'`{", ".join(sorted(missing))}`. Create them by '
+                '`omnipath_server.loader._license.build()`.',
+            )
 
 
     def _preprocess_args_ref(self):
@@ -1003,20 +1022,6 @@ class LegacyService:
             if colname in cols:
 
                 return colname
-
-
-    def _resource_prefix_cols(self, query_type: QUERY_TYPES) -> list[str]:
-        """
-        Columns with resource name prefixes.
-        """
-
-        _prefix_cols = {
-            'interactions': 'references',
-            'enzsub': 'references',
-            'complexes': 'identifiers',
-        }
-
-        return _misc.to_list(_prefix_cols.get(query_type))
 
 
     def _update_resources(self):
@@ -1167,9 +1172,11 @@ class LegacyService:
 
         syn2arg = self.query_param[query_type].get('syn2arg', {})
 
-        argnames = set(
+        # unique names in a stable order: the order of the conditions in the
+        # SQL query follows the order of the arguments
+        argnames = dict.fromkeys(
             itertools.chain(
-                syn2arg.keys(), syn2arg.values(), args.keys(),
+                args.keys(), syn2arg.keys(), syn2arg.values(),
             ),
         )
 
@@ -2084,23 +2091,21 @@ class LegacyService:
 
             query = self._limit(query, args)
 
-            # TODO: reimplement and enable license filtering
-            # tbl = self._filter_by_license_complexes(tbl, license)
-
         _log(f'[_query] - Returning {query or bad_req}')
 
         return query, bad_req
 
 
-    def _execute(self, query: Query) -> GEN_OF_TUPLES:
+    def _execute(self, query: Query, schema: str | None = None) -> GEN_OF_TUPLES:
         """
         Executes a query and returns a generator of the response.
 
         Args:
             query:
                 The query to execute.
-            args:
-                Not used.
+            schema:
+                Name of the database schema to run the query on. By default
+                the unfiltered legacy tables are used.
 
         Yields:
             Tuples with the response rows.
@@ -2108,7 +2113,7 @@ class LegacyService:
 
         _log(f'[_execute] - Executing query: {query}')
 
-        for row in self.con.execute(query):
+        for row in self.con.execute(query, schema = schema):
 
             yield tuple(row)
 
@@ -2125,7 +2130,6 @@ class LegacyService:
             precontent: Iterable[str] | None = None,
             postcontent: Iterable[str] | None = None,
             path: str | None = None,
-            license: LICENSE_LEVELS | None = None,
             **kwargs,
     ) -> Generator[tuple | str | dict, None, None]:
         """
@@ -2189,17 +2193,17 @@ class LegacyService:
 
         elif query:
 
-            result = self._execute(query)
+            result = self._execute(
+                query,
+                schema = self._license_schema(
+                    args.get('license'),
+                    args.get('password'),
+                ),
+            )
             colnames = [c.name for c in query.statement.selected_columns]
             _log(
                 '[_request] - Finished executing query, columns in result: %s'
                 % ', '.join(colnames),
-            )
-            result = self._license_filter(
-                records = result,
-                query_type = query_type,
-                cols = colnames,
-                license = license,
             )
 
             if fields_to_remove:
@@ -2484,6 +2488,7 @@ class LegacyService:
             genesymbols: bool = False,
             extra_attrs: bool = False,
             license: LICENSE_LEVELS | None = None,
+            password: str | None = None,
             **kwargs,
     ) -> Generator[tuple | str, None, None]:
         """
@@ -2665,7 +2670,7 @@ class LegacyService:
 
                     where.append(expr)
 
-        return and_(True, *where)
+        return and_(*where) if where else None
 
 
     def enzsub(
@@ -2685,6 +2690,7 @@ class LegacyService:
             loops: bool = False,
             genesymbols: bool = False,
             license: LICENSE_LEVELS | None = None,
+            password: str | None = None,
             **kwargs,
     ) -> Generator[tuple | str, None, None]:
         """
@@ -2896,6 +2902,7 @@ class LegacyService:
             limit: int | None = None,
             format: FORMATS | None = None,
             license: LICENSE_LEVELS | None = None,
+            password: str | None = None,
             **kwargs,
     ) -> Generator[tuple | str, None, None]:
         '''
@@ -3022,6 +3029,7 @@ class LegacyService:
             topology: str | list[str] | None = None,
             causality: str | list[str] | None = None,
             license: LICENSE_LEVELS | None = None,
+            password: str | None = None,
             **kwargs,
     ) -> Generator[tuple | str, None, None]:
         '''
@@ -3164,6 +3172,7 @@ class LegacyService:
             limit: int | None = None,
             format: FORMATS | None = None,
             license: LICENSE_LEVELS | None = None,
+            password: str | None = None,
             **kwargs,
     ) -> Generator[tuple | str, None, None]:
         """
@@ -3205,6 +3214,7 @@ class LegacyService:
             datasets: Collection[INTERACTION_DATASETS] | None = None,
             license: LICENSE_LEVELS | None = None,
             format: FORMATS | None = None,
+            password: str | None = None,
             **kwargs,
     ) -> Generator[tuple | str, None, None]:
 
@@ -3215,14 +3225,14 @@ class LegacyService:
             for dataset in _misc.to_list(datasets)
         }
 
-        license = self._query_license_level(license)
-        resources_enabled = self._license_enables(license)
+        schema = self._license_schema(license, password)
+        resources_enabled = self._enabled_resources(schema)
 
         result = {
             k: v
             for k, v in self._resources_meta.items()
             if (
-                k in resources_enabled and
+                (resources_enabled is None or k in resources_enabled) and
                 (
                     not datasets or
                     datasets & v['datasets'] or
@@ -3257,119 +3267,72 @@ class LegacyService:
         )
 
 
-    @staticmethod
-    def _query_license_level(license: LICENSE_LEVELS | None = None):
-
-        return (
-            license
-                if license in LICENSE_LEVELS.__args__ else
-            DEFAULT_LICENSE
-        )
-
-
-    @staticmethod
-    def _prefix(name):
-        """
-        Checks the prefix
-        """
-
-        return name.split(":", maxsplit = 1)[0]
-
-
-    @functools.cache
-    def _license_enables(self, license: LICENSE_LEVELS) -> set[str]:
-        """
-        TODO
-        """
-
-        license = self._query_license_level(license)
-        rank = LICENSE_RANKS[license]
-
-        enabled = {
-            resource
-            for resource, info in self._resources_meta.items()
-            if LICENSE_RANKS[info['license']['purpose']] <= rank
-        }
-
-        enabled |= {
-            resource
-            for resource, info in self._resources_meta.items()
-            if (
-                info['license']['purpose'] == 'composite' and
-                any(comp in enabled for comp in info['components'])
-            )
-        }
-
-        enabled |= {res.lower() for res in enabled}
-
-        return enabled
-
-
-    def _license_filter(
+    def _license_schema(
             self,
-            records: Iterable[tuple],
-            query_type: QUERY_TYPES,
-            cols: list[str],
             license: LICENSE_LEVELS | None = None,
-    ):
+            password: str | None = None,
+    ) -> str | None:
+        """
+        Database schema with the data available on a license level.
 
-        def filter_resources(res, prefix = False):
+        Args:
+            license:
+                The requested license level. If missing or unknown, the default
+                level is used.
+            password:
+                Bypassing the license filter (level `ignore`) is possible only
+                with a password, and only if a password is set in the
+                `legacy_license_password` config option or in the
+                `OMNIPATH_LICENSE_PASSWORD` environment variable.
 
-            pref = self._prefix if prefix else lambda x: x
+        Returns:
+            Name of the schema; None means the original, unfiltered tables.
+        """
 
-            if isinstance(res, str):
-                if pref(res) in enabled_resources:
-                    return res
-
-            else:
-                return {r for r in res if pref(r) in enabled_resources}
-
-        _log('Applying license filtering level: %s' % license)
-
-        license = self._query_license_level(license)
+        license = self._ensure_simple(license)
+        password = self._ensure_simple(password)
 
         if license == LICENSE_IGNORE:
 
-            _log('Skipping license filtering')
-
-            yield from records
-
-        else:
-
-            enabled_resources = self._license_enables(license)
-
-            res_col = cols.index(self._resource_col(query_type))
-            prefix_cols_idx = [
-                cols.index(i) for i in self._resource_prefix_cols(query_type)
-            ]
-
-            before = 0
-            after = 0
-
-            for rec in records:
-
-                before += 1
-                rec = list(rec)
-                rec[res_col] = filter_resources(rec[res_col])
-
-                if not rec[res_col]:
-
-                    continue
-
-                for c in prefix_cols_idx:
-
-                    rec[c] = rec[c].split(';') if rec[c] else ()
-                    rec[c] = filter_resources(rec[c], prefix = True)
-                    rec[c] = ';'.join(rec[c])
-
-                after += 1
-
-                yield tuple(rec)
-
-            _log(
-                f'Parsed {before} records, '
-                f'{after} records passed the filtering.',
+            expected = (
+                os.environ.get('OMNIPATH_LICENSE_PASSWORD') or
+                session.config.get('legacy_license_password', default = None)
             )
+
+            if (
+                expected and
+                password and
+                hmac.compare_digest(
+                    str(password).encode(),
+                    str(expected).encode(),
+                )
+            ):
+
+                _log('Skipping license filtering.')
+
+                return None
+
+            _log('No permission to ignore licenses, using the default level.')
+
+        level = LICENSE_LEVEL_SYNONYMS.get(license, DEFAULT_LICENSE)
+        _log(f'License level: {level}')
+
+        return _license.schema_name(level)
+
+
+    @functools.cache
+    def _enabled_resources(self, schema: str | None) -> set[str] | None:
+        """
+        Names of the resources available in a license filtered schema.
+        """
+
+        if schema is None:
+
+            return None
+
+        query = text(f'SELECT resource FROM {schema}.enabled_resources')
+
+        return {row[0] for row in self.con.execute(query)}
 
 
     def _parse_arg(self, arg: Any, typ: type = None) -> Any:

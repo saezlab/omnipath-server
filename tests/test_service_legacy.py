@@ -245,11 +245,11 @@ WHERE_CASES = {
             ),
             (
                 {'aspect': 'functional'},
-                "intercell.aspect = %(aspect_1)s",
+                "intercell.aspect = ANY (ARRAY[%(param_1)s])",
             ),
             (
                 {'scope': 'generic'},
-                "intercell.scope = %(scope_1)s",
+                "intercell.scope = ANY (ARRAY[%(param_1)s])",
             ),
             (
                 {'source': 'composite'},
@@ -257,7 +257,7 @@ WHERE_CASES = {
             ),
             (
                 {'categories': 'receptor'},
-                "intercell.category = %(category_1)s",
+                "intercell.category = ANY (ARRAY[%(param_1)s])",
             ),
             (
                 {'categories': ['receptor', 'ligand']},
@@ -265,7 +265,7 @@ WHERE_CASES = {
             ),
             (
                 {'parent': 'receptor'},
-                "intercell.parent = %(parent_1)s",
+                "intercell.parent = ANY (ARRAY[%(param_1)s])",
             ),
             (
                 {'transmitter': True},

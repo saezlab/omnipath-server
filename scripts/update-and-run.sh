@@ -9,7 +9,7 @@ rm -rf "$PKG_DIR"/*
 rm -rf "$PKG_DIR"/.*
 
 git clone --branch deploy --depth 1 https://github.com/saezlab/omnipath-server.git ./
-cp -p tests/data/legacy/omnipath_webservice_licenses.tsv ./
+cp -p tests/data/legacy/licenses.tsv ./
 
 >> "$OUTFILE"
 poetry install >> "$OUTFILE"

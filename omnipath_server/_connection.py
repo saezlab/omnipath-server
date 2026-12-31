@@ -171,7 +171,11 @@ class Connection:
                     raise e
 
 
-    def execute(self, query: str | Query) -> Generator[tuple, None, None]:
+    def execute(
+            self,
+            query: str | Query,
+            schema: str | None = None,
+    ) -> Generator[tuple, None, None]:
         """
         Execute an arbitrary SQL query.
 
@@ -182,6 +186,9 @@ class Connection:
         Args:
             query:
                 An SQL query to execute (Query object or string).
+            schema:
+                Run the query on the tables of this schema instead of the
+                default one. Has no effect on textual queries.
         """
 
         query = getattr(query, 'statement', query)
@@ -190,9 +197,13 @@ class Connection:
 
         with self.connect() as con:
 
-            result = con.execution_options(
-                stream_results = True,
-            ).execute(query)
+            options = {'stream_results': True}
+
+            if schema:
+
+                options['schema_translate_map'] = {None: schema}
+
+            result = con.execution_options(**options).execute(query)
 
             while chunk := result.fetchmany(self.chunk_size):
 
