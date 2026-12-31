@@ -73,12 +73,69 @@ FROM _resource WHERE NOT enabled;
 
 ANALYZE _resource;
 
+--  Attributes of composite resources might contain the attributes of their
+--  components, as objects with the resource names as keys. This function
+--  removes the disabled resources from these.
+CREATE FUNCTION __SCHEMA__.clean_attrs(attrs jsonb, disabled text[])
+RETURNS jsonb LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT CASE
+        WHEN
+            jsonb_typeof(attrs) = 'object' AND
+            jsonb_path_exists(attrs, '$.*[*] ? (@.type() == "object")')
+        THEN (
+            SELECT jsonb_object_agg(
+                a.key,
+                CASE jsonb_typeof(a.value)
+                    WHEN 'object' THEN a.value - disabled
+                    WHEN 'array' THEN (
+                        SELECT coalesce(
+                            jsonb_agg(
+                                CASE jsonb_typeof(x.value)
+                                    WHEN 'object' THEN x.value - disabled
+                                    ELSE x.value
+                                END
+                                ORDER BY x.ord
+                            ),
+                            '[]'
+                        )
+                        FROM jsonb_array_elements(a.value)
+                            WITH ORDINALITY x (value, ord)
+                    )
+                    ELSE a.value
+                END
+            )
+            FROM jsonb_each(attrs) a (key, value)
+        )
+        ELSE attrs
+    END
+$$;
+
 --  ### Interactions ###
 
+--  Within composite resources, the attributes might mention a disabled resource
+--  even if it is not among the resources of the record.
 CREATE TEMP TABLE _affected ON COMMIT DROP AS
 SELECT i.id, i.source, i.target, i.type
 FROM public.interactions i
-WHERE i.sources && (SELECT names FROM _disabled);
+WHERE
+    i.sources && (SELECT names FROM _disabled) OR
+    (
+        i.sources && (
+            SELECT coalesce(array_agg(resource::varchar), '{}')
+            FROM _resource WHERE composite
+        ) AND
+        EXISTS (
+            SELECT 1
+            FROM (
+                SELECT jsonb_path_query(i.evidences, '$.*[*].attrs.*[*]')
+                UNION ALL
+                SELECT jsonb_path_query(i.extra_attrs, '$.*[*]')
+            ) a (value)
+            WHERE
+                jsonb_typeof(a.value) = 'object' AND
+                a.value ?| (SELECT names::text[] FROM _disabled)
+        )
+    );
 
 CREATE INDEX ON _affected (id);
 ANALYZE _affected;
@@ -112,7 +169,21 @@ WITH ev AS (
         c.id,
         s.slot,
         e.ord,
-        e.value AS evidence,
+        CASE
+            WHEN e.value ? 'attrs'
+            THEN jsonb_set(
+                e.value,
+                '{attrs}',
+                coalesce(
+                    __SCHEMA__.clean_attrs(
+                        e.value->'attrs',
+                        (SELECT names::text[] FROM _disabled)
+                    ),
+                    'null'
+                )
+            )
+            ELSE e.value
+        END AS evidence,
         e.value->>'via' AS via,
         concat_ws('_', e.value->>'resource', e.value->>'via') AS resource,
         e.value->>'dataset' AS dataset
@@ -362,11 +433,14 @@ ANALYZE _references;
 CREATE TEMP TABLE _extra_attrs ON COMMIT DROP AS
 SELECT
     c.id,
-    coalesce(
-        jsonb_object_agg(a.key, a.value) FILTER (
-            WHERE owner.name IS NULL OR owner.name = ANY(s.sources)
+    __SCHEMA__.clean_attrs(
+        coalesce(
+            jsonb_object_agg(a.key, a.value) FILTER (
+                WHERE owner.name IS NULL OR owner.name = ANY(s.sources)
+            ),
+            '{}'
         ),
-        '{}'
+        (SELECT names::text[] FROM _disabled)
     ) AS extra_attrs
 FROM _candidate c
 JOIN _sources s USING (id)

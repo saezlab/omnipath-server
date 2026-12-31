@@ -108,11 +108,23 @@ INTERACTIONS = [
             ],
             'negative': [
                 ev('TstComposite', '5', dataset = 'collectri'),
-                ev('TstCom', via = 'TstComposite', dataset = 'collectri'),
+                ev(
+                    'TstCom',
+                    via = 'TstComposite',
+                    dataset = 'collectri',
+                    #  attributes of the components of a composite resource
+                    evidence = {'TstAca': {'e': 1}, 'TstCom': {'e': 2}},
+                    listed = [{'TstAca': 1, 'TstCom': 2}, 'x'],
+                    plain = 'y',
+                ),
             ],
         },
         omnipath = False,
         collectri = True,
+        extra_attrs = (
+            '{"TstComposite_evidence": '
+            '[{"TstAca": {"e": 1}, "TstCom": {"e": 2}}]}'
+        ),
     ),
     interaction(
         'TSTA', 'TSTE', ['TstComposite', 'TstAca_TstComposite'],
@@ -127,6 +139,24 @@ INTERACTIONS = [
         collectri = True,
     ),
     #  direction only from academic, and the dataset label too
+    #  the disabled resource is mentioned only in the attributes
+    interaction(
+        'TSTA', 'TSTI', ['TstComposite', 'TstCom_TstComposite'],
+        'TstComposite:4', 1,
+        {
+            'positive': [
+                ev('TstComposite', '4', dataset = 'collectri'),
+                ev(
+                    'TstCom',
+                    via = 'TstComposite',
+                    dataset = 'collectri',
+                    evidence = {'TstAca': {'e': 1}, 'TstCom': {'e': 2}},
+                ),
+            ],
+        },
+        omnipath = False,
+        collectri = True,
+    ),
     interaction(
         'TSTA', 'TSTF', ['TstAca', 'TstCom'], 'TstAca:1;TstCom:2', 2,
         {
@@ -326,6 +356,7 @@ def test_interactions_commercial(license_service, license):
         ('TSTB', 'TSTA'),
         ('TSTA', 'TSTD'),
         ('TSTA', 'TSTF'),
+        ('TSTA', 'TSTI'),
     }
     assert 'TstAca' not in str(result)
     assert 'TstIgn' not in str(result)
@@ -371,6 +402,35 @@ def test_interactions_composite(license_service):
     assert not rec.is_stimulation
     assert rec.is_inhibition
     assert rec.collectri
+    assert rec.extra_attrs == {
+        'TstComposite_evidence': [{'TstCom': {'e': 2}}],
+    }
+
+    attrs = {
+        e['resource']: e['attrs']
+        for e in rec.evidences['negative']
+    }
+
+    assert attrs == {
+        'TstComposite': {},
+        'TstCom': {
+            'evidence': {'TstCom': {'e': 2}},
+            'listed': [{'TstCom': 2}, 'x'],
+            'plain': 'y',
+        },
+    }
+
+
+def test_interactions_disabled_only_in_attrs(license_service):
+
+    rec = _interactions(license_service, 'commercial')[('TSTA', 'TSTI')]
+
+    assert rec.sources == ['TstComposite', 'TstCom_TstComposite']
+    assert rec.references == 'TstComposite:4'
+    assert rec.is_stimulation
+    assert rec.evidences['positive'][1]['attrs'] == {
+        'evidence': {'TstCom': {'e': 2}},
+    }
 
 
 def test_interactions_direction_and_dataset(license_service):
@@ -417,7 +477,7 @@ def test_interactions_academic(license_service, license):
 
     result = _interactions(license_service, license)
 
-    assert len(result) == 7
+    assert len(result) == 8
     assert 'TstIgn' not in str(result)
     assert 'TstUnknown' not in str(result)
     assert result[('TSTA', 'TSTB')].sources == ['TstAca', 'TstCom']
