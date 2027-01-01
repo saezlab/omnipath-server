@@ -4,6 +4,10 @@ on:
     push:
         branches: [deploy]
 
+concurrency:
+    group: deploy
+    cancel-in-progress: false
+
 jobs:
 
     deploy:
@@ -19,4 +23,4 @@ jobs:
                 ssh-private-key: ${{ secrets.SSH_KEY_SERVER }}
         -   name: Push to server
             run: |
-                ssh -o StrictHostKeyChecking=no opsrv@omnipathdb.org 'bash -s' < 'scripts/update-and-run.sh'
+                ssh -o StrictHostKeyChecking=no opsrv@omnipathdb.org 'bash -s' < 'scripts/deploy.sh'
